@@ -1,0 +1,117 @@
+# Tailnet-only front end for Sync-in.
+#
+# A drop-in module in upstream's own config/<service>/ style: enable it by
+# adding one line to the `include:` list at the top of docker-compose.yaml.
+# Nothing outside this directory is modified.
+#
+#   tailnet device ──https──> tailscale ──https──> proxy ──┬──> sync_in    (/)
+#                                                          └──> eurooffice (/onlyoffice/)
+#
+# It REPLACES upstream's config/nginx module — leave that one commented out.
+# `proxy` is the same nginx image doing the same routing, with TLS added and
+# no host ports published.
+#
+# Needs three variables in .env at the project root: TS_AUTHKEY, TS_HOSTNAME,
+# TS_TAILNET. See README.
+
+services:
+  # Puts the stack on your tailnet as https://${TS_HOSTNAME}.${TS_TAILNET}.
+  # Userspace mode: no TUN device or NET_ADMIN, so it works anywhere Docker
+  # does, including Docker Desktop.
+  #
+  # TS_AUTHKEY is only consumed at first login; afterwards the state volume
+  # keeps the node authenticated and the variable just has to stay non-empty.
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: tailscale
+    hostname: ${TS_HOSTNAME:-sync-in}
+    restart: always
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY:?set TS_AUTHKEY in .env, see README}
+      - TS_HOSTNAME=${TS_HOSTNAME:-sync-in}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_USERSPACE=true
+    volumes:
+      - ./serve.json:/config/serve.json:ro
+      - tailscale_state:/var/lib/tailscale
+    depends_on:
+      - proxy
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+    networks:
+      - sync_in_network
+
+  # One-shot: writes a self-signed certificate into the internal_certs volume
+  # if one isn't there yet, then exits. Runs on every `up` and does nothing
+  # after the first, so there is no cert to create by hand and none to renew
+  # (it is valid for ten years).
+  #
+  # This certificate is never shown to a browser — see the long note in
+  # proxy.conf for why it exists at all.
+  #
+  # To regenerate it (you changed TS_HOSTNAME or TS_TAILNET):
+  #   docker compose down && docker volume rm sync-in_internal_certs
+  certgen:
+    image: alpine/openssl:3.5.7
+    container_name: sync-in-certgen
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ -f /certs/internal.crt ]; then
+          echo "certgen: certificate already present, nothing to do"
+          exit 0
+        fi
+        echo "certgen: generating self-signed certificate for ${TS_HOSTNAME:-sync-in}.${TS_TAILNET:?set TS_TAILNET in .env, e.g. tail1a2b3c.ts.net}"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+          -subj "/CN=${TS_HOSTNAME:-sync-in}.${TS_TAILNET}" \
+          -addext "subjectAltName=DNS:${TS_HOSTNAME:-sync-in}.${TS_TAILNET}" \
+          -keyout /certs/internal.key -out /certs/internal.crt
+        chmod 644 /certs/internal.crt
+        chmod 600 /certs/internal.key
+        echo "certgen: done"
+    volumes:
+      - internal_certs:/certs
+    logging: *logging
+    networks:
+      - sync_in_network
+
+  # Upstream's nginx role, plus TLS. Routes / to sync_in and /onlyoffice/ to
+  # eurooffice so both sit on one origin, which the editor's iframe and JWT
+  # handshake require.
+  proxy:
+    image: nginx:1-alpine
+    container_name: sync-in-proxy
+    restart: always
+    volumes:
+      - ./proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      # Upstream's own Euro-Office location block, included by proxy.conf.
+      - ../nginx/eurooffice.conf:/etc/nginx/eurooffice.conf:ro
+      - internal_certs:/etc/nginx/certs:ro
+    # Intentionally no ports: the tailnet is the only way in.
+    depends_on:
+      # Don't start until the certificate exists, or nginx exits immediately.
+      certgen:
+        condition: service_completed_successfully
+      sync_in:
+        condition: service_started
+    logging: *logging
+    networks:
+      sync_in_network:
+        # Sync-in derives the URLs it hands the document server from the
+        # browser's Origin header, so eurooffice is told to fetch the document
+        # from https://<TS_HOSTNAME>.<TS_TAILNET>/... and Sync-in later
+        # downloads the saved file back from the same host. Neither can resolve
+        # that name — the sidecar is a userspace proxy, not a router or a
+        # resolver for this network — so we point the name straight at proxy.
+        aliases:
+          - ${TS_HOSTNAME:-sync-in}.${TS_TAILNET:?set TS_TAILNET in .env, e.g. tail1a2b3c.ts.net}
+
+volumes:
+  tailscale_state:
+  internal_certs:

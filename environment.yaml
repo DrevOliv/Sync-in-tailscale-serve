@@ -1,5 +1,10 @@
 mysql:
   url: 'mysql://root:MySQLRootPassword@mariadb:3306/sync_in'
+server:
+  # Two proxies sit in front of the app (tailscale -> proxy), so the real
+  # client address is the 2nd entry from the end of X-Forwarded-For. Without
+  # this, every request looks like it came from the proxy container.
+  trustProxy: 2
 auth:
   encryptionKey: 'changeEncryptionKeyWithStrongKey'
   token:
@@ -17,5 +22,24 @@ applications:
         enabled: false
         secret: 'onlyOfficeSecret'
       eurooffice:
-        enabled: false
+        enabled: true
+        # Must match JWT_SECRET in config/eurooffice/docker-compose.eurooffice.yaml
         secret: 'euroOfficeSecret'
+        # READ THIS BEFORE "FIXING" IT — the flag is inverted upstream:
+        #
+        #   rejectUnauthorized = !verifySSL
+        #   (backend/src/applications/files/editors/only-office/
+        #    only-office-manager.service.ts)
+        #
+        # so 'true' here means "do NOT verify". We need that, because Sync-in
+        # downloads the edited document back through the proxy's internal
+        # HTTPS listener, which uses a self-signed certificate.
+        #
+        # If a future Sync-in release corrects the inversion, flip this to
+        # false. Symptom of getting it wrong: documents open fine but never
+        # save, with 'unable to download document ... self-signed certificate'
+        # in `docker compose logs sync-in`.
+        verifySSL: true
+        # No externalServer on purpose: leaving it unset makes Sync-in serve
+        # the editor from its own origin under /onlyoffice/, which is exactly
+        # what proxy.conf routes. Setting it breaks that routing.

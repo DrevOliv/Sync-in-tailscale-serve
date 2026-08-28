@@ -1,0 +1,4 @@
+# Your Tailscale key and hostname — recreate from .env.example
+.env
+
+.DS_Store

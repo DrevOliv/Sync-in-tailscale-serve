@@ -1,8 +1,11 @@
-#include:
+include:
+# config/tailscale replaces upstream's nginx module — it runs the same nginx
+# image with the same routing, plus TLS. Leave the nginx line commented out.
 #  - ./config/nginx/docker-compose.nginx.yaml
 #  - ./config/onlyoffice/docker-compose.onlyoffice.yaml
 #  - ./config/collabora/docker-compose.collabora.yaml
-#  - ./config/eurooffice/docker-compose.eurooffice.yaml
+  - ./config/eurooffice/docker-compose.eurooffice.yaml
+  - ./config/tailscale/docker-compose.tailscale.yaml
 #  - ./config/sync-in-desktop-releases/docker-compose.sync-in-desktop-releases.yaml
 
 name: sync-in
@@ -17,8 +20,10 @@ services:
       - INIT_ADMIN_LOGIN
       - PUID=${PUID:-8888}
       - PGID=${PGID:-8888}
-    ports:
-      - "8080:8080"
+    # Not published: the tailnet is the only way in. Uncomment to reach
+    # Sync-in directly on the host, bypassing Tailscale.
+    #ports:
+    #  - "8080:8080"
     volumes:
       - ./environment.yaml:/app/environment/environment.yaml
       - data:/app/data
